@@ -30,11 +30,11 @@ const CLEAR_COLOR: Color = Color {
 };
 
 pub struct Renderer {
-    window: Arc<Window>,
-    surface: Surface<'static>,
+    window: Option<Arc<Window>>,
+    surface: Option<Surface<'static>>,
     device: Device,
     queue: Queue,
-    config: SurfaceConfiguration,
+    config: Option<SurfaceConfiguration>,
     depth_texture: wgpu::Texture,
     depth_view: TextureView,
     transform_bind_group_layout: BindGroupLayout,
@@ -233,11 +233,183 @@ impl Renderer {
         let gpu_environment = GpuEnvironment::new(&device, &environment_bind_group_layout);
 
         Self {
-            window,
-            surface,
+            window: Some(window),
+            surface: Some(surface),
             device,
             queue,
-            config,
+            config: Some(config),
+            depth_texture,
+            depth_view,
+            transform_bind_group_layout,
+            material_bind_group_layout,
+            texture_bind_group_layout,
+            pipeline,
+            default_gpu_material,
+            fallback_texture,
+            gpu_meshes: HashMap::default(),
+            gpu_entities: HashMap::default(),
+            gpu_materials: HashMap::default(),
+            gpu_textures: HashMap::default(),
+            gpu_environment,
+        }
+    }
+
+    pub fn new_offscreen(
+        device: Device,
+        queue: Queue,
+        format: TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let (depth_texture, depth_view) = Renderer::create_depth_resources(&device, width, height);
+
+        let transform_bind_group_layout =
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Transform Bind Group Layout"),
+                entries: &[BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::VERTEX,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+        let material_bind_group_layout =
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Material Bind Group Layout"),
+                entries: &[BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+        let texture_bind_group_layout =
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Texture Bind Group Layout"),
+                entries: &[
+                    BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: true },
+                            view_dimension: TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+
+        let environment_bind_group_layout =
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Environment Bind Group Layout"),
+                entries: &[BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Mesh Shader"),
+            source: ShaderSource::Wgsl(include_str!("mesh.wgsl").into()),
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("Mesh Pipeline Layout"),
+            bind_group_layouts: &[
+                Some(&transform_bind_group_layout),
+                Some(&material_bind_group_layout),
+                Some(&texture_bind_group_layout),
+                Some(&environment_bind_group_layout),
+            ],
+            immediate_size: 0,
+        });
+
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Mesh Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: PipelineCompilationOptions::default(),
+                buffers: &[Some(Vertex::layout())],
+            },
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: StencilState::default(),
+                bias: DepthBiasState::default(),
+            }),
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: PipelineCompilationOptions::default(),
+                targets: &[Some(ColorTargetState {
+                    format: format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let default_material = Material::default();
+        let default_gpu_material = GpuMaterial::new(&device, &material_bind_group_layout);
+
+        queue.write_buffer(
+            &default_gpu_material.uniform_buffer,
+            0,
+            bytemuck::bytes_of(&MaterialUniform::new(
+                default_material.base_color,
+                default_material.uv_scale.to_array(),
+                default_material.uv_offset.to_array(),
+            )),
+        );
+
+        let fallback_texture = GpuTexture::new(
+            &Texture::default(),
+            &device,
+            &queue,
+            &texture_bind_group_layout,
+        );
+
+        let gpu_environment = GpuEnvironment::new(&device, &environment_bind_group_layout);
+
+        Self {
+            window: None,
+            surface: None,
+            device,
+            queue,
+            config: None,
             depth_texture,
             depth_view,
             transform_bind_group_layout,
@@ -263,7 +435,7 @@ impl Renderer {
 
         let mut needs_reconfigure = false;
 
-        let frame = match self.surface.get_current_texture() {
+        let frame = match self.surface.as_mut().unwrap().get_current_texture() {
             CurrentSurfaceTexture::Success(t) => t,
 
             CurrentSurfaceTexture::Suboptimal(t) => {
@@ -319,8 +491,10 @@ impl Renderer {
             });
 
             let view_matrix = camera.view_matrix();
-            let projection_matrix =
-                camera.projection_matrix(self.config.width as f32 / self.config.height as f32);
+            let projection_matrix = camera.projection_matrix(
+                self.config.as_mut().unwrap().width as f32
+                    / self.config.as_mut().unwrap().height as f32,
+            );
 
             let projection_view = projection_matrix * view_matrix;
 
@@ -400,12 +574,138 @@ impl Renderer {
 
         self.queue.submit([encoder.finish()]);
 
-        self.window.pre_present_notify();
+        self.window.as_mut().unwrap().pre_present_notify();
         self.queue.present(frame);
 
         if needs_reconfigure {
-            self.surface.configure(&self.device, &self.config);
+            self.surface
+                .as_mut()
+                .unwrap()
+                .configure(&self.device, &self.config.as_mut().unwrap());
         }
+    }
+
+    pub fn render_to_view(
+        &mut self,
+        camera: &Camera,
+        world: &World,
+        assets: &Assets,
+        view: &TextureView,
+        width: u32,
+        height: u32,
+    ) {
+        self.sync_entities(world);
+        self.sync_meshes(assets);
+        self.sync_materials(assets);
+        self.sync_textures(assets);
+        self.sync_environment(world);
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor::default());
+
+        {
+            let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(CLEAR_COLOR),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.0),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+
+            let view_matrix = camera.view_matrix();
+            let projection_matrix = camera.projection_matrix(width as f32 / height as f32);
+
+            let projection_view = projection_matrix * view_matrix;
+
+            render_pass.set_pipeline(&self.pipeline);
+
+            render_pass.set_bind_group(3, Some(&self.gpu_environment.bind_group), &[]);
+
+            for (entity_id, entity) in &world.entities {
+                if let Some(renderable) = entity.renderable.as_ref() {
+                    if !renderable.visible {
+                        continue;
+                    }
+
+                    let gpu_entity = self
+                        .gpu_entities
+                        .get(&entity_id)
+                        .expect("GpuEntity missing after synchronization");
+
+                    let gpu_mesh = self
+                        .gpu_meshes
+                        .get(&renderable.mesh_id)
+                        .expect("GpuMesh missing after synchronization");
+
+                    if let Some(material_id) = renderable.material_id.as_ref() {
+                        let gpu_material = self
+                            .gpu_materials
+                            .get(material_id)
+                            .expect("GpuMaterial missing after synchronization");
+
+                        render_pass.set_bind_group(1, Some(&gpu_material.bind_group), &[]);
+
+                        if let Some(texture) =
+                            &assets.material_storage.get(material_id).unwrap().texture_id
+                        {
+                            let gpu_texture = self
+                                .gpu_textures
+                                .get(texture)
+                                .expect("GpuTexture missing after synchronization");
+
+                            render_pass.set_bind_group(2, Some(&gpu_texture.bind_group), &[]);
+                        } else {
+                            render_pass.set_bind_group(
+                                2,
+                                Some(&self.fallback_texture.bind_group),
+                                &[],
+                            );
+                        }
+                    } else {
+                        render_pass.set_bind_group(
+                            1,
+                            Some(&self.default_gpu_material.bind_group),
+                            &[],
+                        );
+                        render_pass.set_bind_group(2, Some(&self.fallback_texture.bind_group), &[]);
+                    }
+
+                    self.queue.write_buffer(
+                        &gpu_entity.uniform_buffer,
+                        0,
+                        bytemuck::bytes_of(&TransformUniform::new(
+                            world.model_matrix(*entity_id).to_cols_array(),
+                            projection_view.to_cols_array(),
+                        )),
+                    );
+
+                    render_pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
+                    render_pass
+                        .set_index_buffer(gpu_mesh.index_buffer.slice(..), IndexFormat::Uint32);
+
+                    render_pass.set_bind_group(0, Some(&gpu_entity.uniform_bind_group), &[]);
+                    render_pass.draw_indexed(0..gpu_mesh.index_count, 0, 0..1);
+                } else {
+                    continue;
+                }
+            }
+        }
+
+        self.queue.submit([encoder.finish()]);
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -413,17 +713,25 @@ impl Renderer {
             return;
         }
 
-        self.config.width = size.width;
-        self.config.height = size.height;
+        if let Some(config) = self.config.as_mut() {
+            config.width = size.width;
+            config.height = size.height;
+        }
 
         self.update_depth_resources();
 
-        self.surface.configure(&self.device, &self.config);
+        self.surface
+            .as_mut()
+            .unwrap()
+            .configure(&self.device, &self.config.as_mut().unwrap());
     }
 
     fn reconfigure_surface(&self) {
-        self.surface.configure(&self.device, &self.config);
-        self.window.request_redraw();
+        self.surface
+            .as_ref()
+            .unwrap()
+            .configure(&self.device, &self.config.as_ref().unwrap());
+        self.window.as_ref().unwrap().request_redraw();
     }
 
     fn create_depth_resources(
@@ -452,15 +760,16 @@ impl Renderer {
     }
 
     fn update_depth_resources(&mut self) {
-        let (depth_texture, depth_view) = Renderer::create_depth_resources(
-            &self.device,
-            self.config.width.max(1),
-            self.config.height.max(1),
-        );
+        if let Some(config) = self.config.as_mut() {
+            let (depth_texture, depth_view) = Renderer::create_depth_resources(
+                &self.device,
+                config.width.max(1),
+                config.height.max(1),
+            );
+            self.depth_texture = depth_texture;
 
-        self.depth_texture = depth_texture;
-
-        self.depth_view = depth_view;
+            self.depth_view = depth_view;
+        }
     }
 
     fn sync_meshes(&mut self, assets: &Assets) {
