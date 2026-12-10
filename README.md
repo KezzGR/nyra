@@ -93,7 +93,7 @@ Entities created with `Entity::from_mesh()` use a default material unless you as
 - **Environment:** configurable sun direction and intensity, along with ambient light intensity. Lighting parameters can be changed every frame.
 - **World:** entities stored by `EntityID`, optional rendering, visibility control, parent-child hierarchies, inherited transforms, and multiple ways to remove entities.
 - **Application and input:** `winit` event loop, keyboard and mouse input, delta time, cursor control, custom window titles, application exit, and a free-fly camera.
-- **Math:** a separate `nyra_math` crate with vectors, quaternions, matrices, transforms, and camera calculations instead of `glam`.
+- **Math:** a separate, dependency-free `nyra_math` crate with vectors, quaternions, matrices, complex numbers, transforms, and camera calculations.
 
 ### Procedural geometry
 
@@ -175,7 +175,7 @@ UV parameters can be updated at runtime, making simple effects such as scrolling
 The workspace currently contains two crates:
 
 - **[`nyra`](crates/nyra)**: rendering, application lifecycle, world, assets, camera, input, controllers, and GPU resource management. Scene objects are represented by `Entity` and identified by `EntityID`.
-- **[`nyra_math`](crates/nyra_math)**: my own implementations of `Vec2`, `Vec3`, `DVec3`, `Vec4`, `Quat`, `Mat4`, `Transform`, and view/projection math, with tests.
+- **[`nyra_math`](crates/nyra_math)**: my own implementations of `Vec2`, `Vec3`, `DVec3`, `Vec4`, `Quat`, `Mat4`, `Complex`, `Transform`, and view/projection math, with unit tests and documentation.
 
 The engine keeps entities in `World` (a `HashMap<EntityID, Entity>`) and shared resources in `Assets`. Each entity has a `nyra_math::Transform` describing its local position, rotation, and scale, an optional `Renderable`, and an optional parent. The renderer maintains GPU-side representations of scene data and synchronizes them during rendering.
 
